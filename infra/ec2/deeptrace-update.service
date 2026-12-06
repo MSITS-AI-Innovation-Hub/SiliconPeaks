@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull new DeepTrace images from ECR and restart changed containers
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Environment=DEEPTRACE_DIR=/home/ubuntu/infra
+ExecStart=/usr/local/bin/deeptrace-update

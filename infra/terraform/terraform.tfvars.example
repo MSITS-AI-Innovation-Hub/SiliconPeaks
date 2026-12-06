@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars (ignored by Git) and fill in. Never commit the real file.
+# Supply the database password separately: export TF_VAR_db_master_password='...'
+
+domain_name           = "deeptrace.example.gov"           # Route 53 hosted zone must already exist
+ami_id                = "ami-xxxxxxxxxxxxxxxxx"           # Amazon Linux 2023 or Ubuntu 24.04, x86_64
+media_bucket_name     = "replace-with-a-unique-bucket-name"
+cognito_domain_prefix = "replace-with-a-unique-prefix"
+github_oidc_subject   = "repo:MSITS-AI-Innovation-Hub/SiliconPeaks:ref:refs/heads/main"
+
+# Optional
+# key_name       = "my-ec2-key"
+# ssh_ipv4_cidrs = ["203.0.113.10/32"]   # your own address; leave empty to use SSM only
+# instance_type  = "g6.xlarge"
+# db_min_acu     = 0                      # 0 pauses when idle; 0.5+ avoids the resume delay
+# db_max_acu     = 4
+# cognito_extra_callback_urls = ["http://localhost:3000/auth/callback/"]
+# cognito_extra_logout_urls   = ["http://localhost:3000/signin/"]
+# default_tags   = { Project = "DeepTrace", Owner = "ai-innovation-hub" }

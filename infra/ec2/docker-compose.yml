@@ -1,0 +1,47 @@
+# Production stack for the EC2 host (g6.xlarge, NVIDIA GPU). Copy this whole folder to the host and run
+# `docker compose up -d`.
+# Nothing is built here: both images come from ECR, built by the deploy job in .github/workflows/ci.yml.
+# The Mac uses the root docker-compose.yml instead.
+#
+#   defaults.env  committed, non-secret defaults (same values the root compose file defaults to)
+#   .env          from .env.example, never in Git: DEEPTRACE_ECR_REGISTRY for the image names, plus
+#                 secrets and per-host settings; overrides defaults.env
+#
+# Roll back: DEEPTRACE_IMAGE_TAG=<commit sha> docker compose up -d   (stop deeptrace-update.timer first)
+name: deeptrace
+
+services:
+  backend:
+    image: ${DEEPTRACE_ECR_REGISTRY:?set DEEPTRACE_ECR_REGISTRY in .env next to this file (see README)}/deeptrace-backend:${DEEPTRACE_IMAGE_TAG:-latest}
+    env_file:
+      - defaults.env
+      - .env
+    ports:
+      # Open on the host so CloudFront can reach it; the security group allows only CloudFront.
+      - "0.0.0.0:8000:8080"
+    volumes:
+      - deeptrace-uploads:/tmp/deeptrace-uploads
+      - deeptrace-data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  frontend:
+    # NEXT_PUBLIC_API_BASE_URL is baked in at build time (GitHub repository variable), not set here.
+    image: ${DEEPTRACE_ECR_REGISTRY:?set DEEPTRACE_ECR_REGISTRY in .env next to this file (see README)}/deeptrace-frontend:${DEEPTRACE_IMAGE_TAG:-latest}
+    ports:
+      - "0.0.0.0:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+# The database is RDS (DEEPTRACE_DATABASE_URL in .env), so there is no Postgres container here.
+volumes:
+  deeptrace-uploads:
+  deeptrace-data:

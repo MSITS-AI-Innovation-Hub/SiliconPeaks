@@ -1,0 +1,9 @@
+[Unit]
+Description=Check ECR for new DeepTrace images every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

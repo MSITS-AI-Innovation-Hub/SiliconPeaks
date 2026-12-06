@@ -1,0 +1,208 @@
+# CI/CD for DeepTrace.
+#   CI  backend and frontend tests: every push and pull request, on every branch.
+#   CD  job "deploy": builds the production images and pushes them to ECR. Main only, and only after both
+#       test jobs pass. The EC2 host picks up :latest within 2 minutes (infra/ec2/deeptrace-update.sh,
+#       run by a systemd timer).
+# Deployment is disabled until ENABLE_AWS_DEPLOY=true is set in repository variables.
+# Other deploy variables: AWS_ROLE_ARN, AWS_REGION, ECR_REGISTRY, MODEL_ASSETS_S3_URI, NEXT_PUBLIC_API_BASE_URL.
+#
+# Tags on each image:
+#   latest          what the EC2 host runs
+#   <commit sha>    every deployed commit, on both images, for rollback (DEEPTRACE_IMAGE_TAG on the host)
+#   src-<sha>       last commit that changed that image's sources; if it is already in ECR the image
+#                   is not rebuilt, only retagged. Use "Run workflow" on main with force when something
+#                   outside Git changed (the model tarball in S3, NEXT_PUBLIC_API_BASE_URL).
+name: CI/CD
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild both images even if their sources did not change
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # On main a newer push waits instead of cancelling the running CI, which would also cancel its deploy.
+  # (CI and deploy used to be separate workflows chained by workflow_run; GitHub did not always fire it.)
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run pytest
+        run: python -m pytest
+      - name: Compile Python sources
+        run: python -m compileall -q deeptrace scripts tests
+
+  frontend:
+    name: Frontend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run Vitest
+        run: npm test
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build production application
+        run: npm run build
+
+  # CD: main only, after both test jobs pass. Pull requests and other branches never reach this job.
+  deploy:
+    name: Build and push to ECR
+    needs: [backend, frontend]
+    if: vars.ENABLE_AWS_DEPLOY == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SHA: ${{ github.sha }}
+      REGISTRY: ${{ vars.ECR_REGISTRY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0   # full history, to find the last commit that touched each image
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Decide what to build
+        id: plan
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          for svc in backend frontend; do
+            # The backend image also carries infra/ec2/defaults.env, so a change there rebuilds it.
+            extra=""; [ "$svc" = backend ] && extra=infra/ec2/defaults.env
+            src=$(git log -1 --format=%H -- "$svc" .github/workflows/ci.yml $extra)
+            found=$(aws ecr batch-get-image --repository-name "deeptrace-$svc" \
+              --image-ids imageTag="src-$src" --query 'images[0].imageId.imageTag' --output text)
+            if [ "$FORCE" = "true" ] || [ "$found" != "src-$src" ]; then build=true; else build=false; fi
+            echo "$svc: sources at ${src:0:7}, build=$build"
+            echo "${svc}_src=$src" >> "$GITHUB_OUTPUT"
+            echo "${svc}_build=$build" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Free disk space (the CUDA backend image is several GB)
+        if: steps.plan.outputs.backend_build == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # backend/models and backend/vendor are gitignored; CI gets them from S3.
+      - name: Fetch model weights
+        if: steps.plan.outputs.backend_build == 'true'
+        run: aws s3 cp "${{ vars.MODEL_ASSETS_S3_URI }}" - | tar xz -C backend
+
+      - uses: docker/setup-buildx-action@v3
+
+      # CUDA 12.8 supports the G7 Blackwell host and earlier G6 GPUs.
+      # The layer cache lives in ECR (:buildcache), which has no size cap, unlike the 10 GB GitHub Actions cache.
+      - name: Backend image
+        if: steps.plan.outputs.backend_build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          build-contexts: ec2=infra/ec2
+          target: all-models
+          build-args: |
+            TORCH_INDEX=cu128
+            DEEPTRACE_DEVICE=cuda
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.REGISTRY }}/deeptrace-backend:latest
+            ${{ env.REGISTRY }}/deeptrace-backend:${{ env.SHA }}
+            ${{ env.REGISTRY }}/deeptrace-backend:src-${{ steps.plan.outputs.backend_src }}
+          cache-from: |
+            type=registry,ref=${{ env.REGISTRY }}/deeptrace-backend:buildcache
+            type=gha,scope=backend
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/deeptrace-backend:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Frontend image
+        if: steps.plan.outputs.frontend_build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          build-args: |
+            NEXT_PUBLIC_API_BASE_URL=${{ vars.NEXT_PUBLIC_API_BASE_URL }}
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.REGISTRY }}/deeptrace-frontend:latest
+            ${{ env.REGISTRY }}/deeptrace-frontend:${{ env.SHA }}
+            ${{ env.REGISTRY }}/deeptrace-frontend:src-${{ steps.plan.outputs.frontend_src }}
+          cache-from: |
+            type=registry,ref=${{ env.REGISTRY }}/deeptrace-frontend:buildcache
+            type=gha,scope=frontend
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/deeptrace-frontend:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+
+      # An image that was not rebuilt still gets this commit's tag and :latest, so every deployed
+      # commit can be rolled back to with one tag on both images.
+      - name: Tag unchanged images
+        env:
+          BACKEND_BUILD: ${{ steps.plan.outputs.backend_build }}
+          FRONTEND_BUILD: ${{ steps.plan.outputs.frontend_build }}
+          BACKEND_SRC: ${{ steps.plan.outputs.backend_src }}
+          FRONTEND_SRC: ${{ steps.plan.outputs.frontend_src }}
+        run: |
+          retag() {
+            local repo=$1 from=$2 to=$3 manifest type
+            manifest=$(aws ecr batch-get-image --repository-name "$repo" --image-ids imageTag="$from" \
+              --query 'images[0].imageManifest' --output text)
+            type=$(aws ecr batch-get-image --repository-name "$repo" --image-ids imageTag="$from" \
+              --query 'images[0].imageManifestMediaType' --output text)
+            if ! aws ecr put-image --repository-name "$repo" --image-tag "$to" \
+                --image-manifest "$manifest" --image-manifest-media-type "$type" >/dev/null 2>err.txt; then
+              grep -q ImageAlreadyExistsException err.txt || { cat err.txt; exit 1; }
+            fi
+            echo "$repo: $from -> $to"
+          }
+          if [ "$BACKEND_BUILD" != "true" ]; then
+            retag deeptrace-backend "src-$BACKEND_SRC" "$SHA"
+            retag deeptrace-backend "src-$BACKEND_SRC" latest
+          fi
+          if [ "$FRONTEND_BUILD" != "true" ]; then
+            retag deeptrace-frontend "src-$FRONTEND_SRC" "$SHA"
+            retag deeptrace-frontend "src-$FRONTEND_SRC" latest
+          fi

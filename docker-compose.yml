@@ -1,0 +1,120 @@
+# Local development (Mac). .env from .env.example, then: docker compose up --build
+# The EC2 host does not use this file: it runs infra/ec2/docker-compose.yml with images from ECR.
+#   - Detectors:    DEEPTRACE_MODEL_PROFILE=all-models (default, all six) or core (three)
+#   - AWS services: DEEPTRACE_STORAGE_BACKEND=s3 and DEEPTRACE_ASSISTANT_PROVIDER=bedrock
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: deeptrace
+      POSTGRES_PASSWORD: deeptrace
+      POSTGRES_DB: deeptrace
+    # No published port: only the backend reaches it, on the compose network.
+    volumes:
+      - deeptrace-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deeptrace"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      # The all-models stage bakes in infra/ec2/defaults.env for the EC2 updater.
+      additional_contexts:
+        ec2: ./infra/ec2
+      target: ${DEEPTRACE_MODEL_PROFILE:-all-models}
+      args:
+        # Docker builds cannot see the GPU: cpu / cpu on the Mac, cu126 / cuda on the GPU host.
+        TORCH_INDEX: ${DEEPTRACE_TORCH_INDEX:-cpu}
+        DEEPTRACE_DEVICE: ${DEEPTRACE_DEVICE:-cpu}
+    ports:
+      # Loopback only by default. Behind CloudFront set DEEPTRACE_BIND_ADDRESS=0.0.0.0 and restrict the
+      # security group to CloudFront (docs/deployment/cloudfront.md).
+      - "${DEEPTRACE_BIND_ADDRESS:-127.0.0.1}:8000:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Defaults to the bundled Postgres container. On AWS point it at RDS (docs/deployment/aws-services.md).
+      DEEPTRACE_DATABASE_URL: ${DEEPTRACE_DATABASE_URL:-postgresql+psycopg://deeptrace:deeptrace@postgres:5432/deeptrace}
+      DEEPTRACE_DEPLOYMENT_MODE: ${DEEPTRACE_DEPLOYMENT_MODE:-local}
+      DEEPTRACE_FRONTEND_ORIGINS: ${DEEPTRACE_FRONTEND_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
+      DEEPTRACE_EXPLAIN: ${DEEPTRACE_EXPLAIN:-false}
+      # Orchestration (docs/models/orchestration.md).
+      DEEPTRACE_MODEL_WORKERS: ${DEEPTRACE_MODEL_WORKERS:-false}
+      DEEPTRACE_MAX_PARALLEL_RUNNERS: ${DEEPTRACE_MAX_PARALLEL_RUNNERS:-1}
+      DEEPTRACE_FACE_DETECT_WORKERS: ${DEEPTRACE_FACE_DETECT_WORKERS:-1}
+      # Targeted screening: detectors answering "Is the voice synthetic or cloned?" per upload tab.
+      DEEPTRACE_AUDIO_TAB_VOICE_DETECTORS: ${DEEPTRACE_AUDIO_TAB_VOICE_DETECTORS:-aasist,vocoder_artifacts}
+      DEEPTRACE_VIDEO_TAB_VOICE_DETECTORS: ${DEEPTRACE_VIDEO_TAB_VOICE_DETECTORS:-vocoder_artifacts}
+      DEEPTRACE_FORENSICS_TIMEOUT_SECONDS: ${DEEPTRACE_FORENSICS_TIMEOUT_SECONDS:-30}
+      # default_0_5 lets the calibrated efficientnet_b4 threshold apply (backend/calibrations/).
+      # Set ffpp_c23_kaggle_v1 to roll back to the development-selected any-frame rule.
+      DEEPTRACE_EFFICIENTNET_DECISION_RULE: ${DEEPTRACE_EFFICIENTNET_DECISION_RULE:-default_0_5}
+      # Sign-in
+      DEEPTRACE_AUTH_ENABLED: "true"
+      # employee: shared accounts from this file (Mac). cognito: Amazon Cognito Hosted UI (AWS).
+      # Startup validation rejects a sandbox deployment whose chosen mode is not fully configured.
+      DEEPTRACE_AUTH_MODE: ${DEEPTRACE_AUTH_MODE:-employee}
+      DEEPTRACE_LOCAL_AUTO_LOGIN: ${DEEPTRACE_LOCAL_AUTO_LOGIN:-false}
+      DEEPTRACE_EMPLOYEE_USERNAME: ${DEEPTRACE_EMPLOYEE_USERNAME:-dps.employee}
+      DEEPTRACE_EMPLOYEE_PASSWORD: ${DEEPTRACE_EMPLOYEE_PASSWORD:-}
+      DEEPTRACE_ADMIN_USERNAME: ${DEEPTRACE_ADMIN_USERNAME:-dps.admin}
+      DEEPTRACE_ADMIN_PASSWORD: ${DEEPTRACE_ADMIN_PASSWORD:-}
+      DEEPTRACE_JWT_SECRET: ${DEEPTRACE_JWT_SECRET:-}
+      DEEPTRACE_COGNITO_USER_POOL_ID: ${DEEPTRACE_COGNITO_USER_POOL_ID:-}
+      DEEPTRACE_COGNITO_APP_CLIENT_ID: ${DEEPTRACE_COGNITO_APP_CLIENT_ID:-}
+      DEEPTRACE_COGNITO_DOMAIN: ${DEEPTRACE_COGNITO_DOMAIN:-}
+      DEEPTRACE_COGNITO_REDIRECT_URI: ${DEEPTRACE_COGNITO_REDIRECT_URI:-}
+      DEEPTRACE_COGNITO_LOGOUT_URI: ${DEEPTRACE_COGNITO_LOGOUT_URI:-}
+      # Workflow email (disabled | log | ses)
+      DEEPTRACE_EMAIL_BACKEND: ${DEEPTRACE_EMAIL_BACKEND:-disabled}
+      DEEPTRACE_EMAIL_FROM: ${DEEPTRACE_EMAIL_FROM:-}
+      DEEPTRACE_SES_REGION: ${DEEPTRACE_SES_REGION:-}
+      DEEPTRACE_EMAIL_ADDRESSES: ${DEEPTRACE_EMAIL_ADDRESSES:-{}}
+      DEEPTRACE_APP_URL: ${DEEPTRACE_APP_URL:-}
+      # Case assistant
+      DEEPTRACE_ASSISTANT_PROVIDER: ${DEEPTRACE_ASSISTANT_PROVIDER:-rules}
+      DEEPTRACE_GEMINI_API_KEY: ${DEEPTRACE_GEMINI_API_KEY:-}
+      DEEPTRACE_GEMINI_MODEL: ${DEEPTRACE_GEMINI_MODEL:-gemini-2.5-flash}
+      DEEPTRACE_BEDROCK_REGION: ${DEEPTRACE_BEDROCK_REGION:-}
+      DEEPTRACE_BEDROCK_ANSWER_MODEL: ${DEEPTRACE_BEDROCK_ANSWER_MODEL:-us.anthropic.claude-haiku-4-5-20251001-v1:0}
+      DEEPTRACE_BEDROCK_VIDEO_MODEL: ${DEEPTRACE_BEDROCK_VIDEO_MODEL:-us.amazon.nova-lite-v1:0}
+      # Media storage (docs/deployment/s3-storage.md)
+      DEEPTRACE_STORAGE_BACKEND: ${DEEPTRACE_STORAGE_BACKEND:-local}
+      DEEPTRACE_S3_BUCKET: ${DEEPTRACE_S3_BUCKET:-}
+      DEEPTRACE_S3_PREFIX: ${DEEPTRACE_S3_PREFIX:-deeptrace}
+      DEEPTRACE_AWS_REGION: ${DEEPTRACE_AWS_REGION:-}
+      # AWS credentials. On EC2 leave all of these unset and the instance role is used. They have no
+      # value here on purpose: they are passed through only when set, because botocore treats even an
+      # empty string as a credential and would then skip the instance role.
+      # On the Mac, set either a Bedrock API key (assistant only) or access keys (S3 and Bedrock).
+      AWS_BEARER_TOKEN_BEDROCK:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+    volumes:
+      - deeptrace-uploads:/tmp/deeptrace-uploads
+      - deeptrace-data:/data
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Baked into the browser bundle at build time: the API URL as the browser sees it.
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "${DEEPTRACE_BIND_ADDRESS:-127.0.0.1}:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  deeptrace-uploads:
+  deeptrace-data:
+  deeptrace-pg:
