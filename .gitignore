@@ -1,0 +1,65 @@
+**/.DS_Store
+*.err
+*.out
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.venv-models/
+# Backup or alternate local virtual environments (e.g. backend/.venv-old/)
+.venv-*/
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+artifacts/
+uploads/
+backend/vendor/
+backend/models/
+experimental-assets/
+backend/results/
+backend/experiments/results/
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env.local
+frontend/*.tsbuildinfo
+
+# Local case databases and generated notebook files
+backend/data/
+.ipynb_checkpoints/
+
+# Local tooling and editor folders
+.worktrees/
+.vscode/
+.idea/
+*.swp
+
+# Terraform: state and real variable values hold account IDs, IPs, and secrets
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars
+*.auto.tfvars
+!*.tfvars.example
+
+# Supplementary measurement validation output
+measurement-results/
+
+# Local agent tooling and publication scratch files
+.agents/
+.opencode/
+.claude/
+.cursor/
+.codex/
+AGENTS.md
+CLAUDE.md
