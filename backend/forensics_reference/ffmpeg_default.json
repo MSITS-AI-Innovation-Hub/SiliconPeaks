@@ -1,0 +1,66 @@
+{
+  "label": "FFmpeg libx264/AAC (default layout)",
+  "origin": "encoder",
+  "source_description": "Synthetic test pattern generated with ffmpeg -f lavfi testsrc + sine, libx264/aac, default muxer flags",
+  "created_by": "deeptrace-fixtures",
+  "fingerprint": {
+    "version": 1,
+    "top_level": [
+      "ftyp",
+      "free",
+      "mdat",
+      "moov"
+    ],
+    "major_brand": "isom",
+    "compatible_brands": [
+      "isom",
+      "iso2",
+      "avc1",
+      "mp41"
+    ],
+    "paths": [
+      "free",
+      "ftyp",
+      "mdat",
+      "moov",
+      "moov/mvhd",
+      "moov/trak",
+      "moov/trak/edts",
+      "moov/trak/edts/elst",
+      "moov/trak/mdia",
+      "moov/trak/mdia/hdlr",
+      "moov/trak/mdia/mdhd",
+      "moov/trak/mdia/minf",
+      "moov/trak/mdia/minf/dinf",
+      "moov/trak/mdia/minf/smhd",
+      "moov/trak/mdia/minf/stbl",
+      "moov/trak/mdia/minf/stbl/ctts",
+      "moov/trak/mdia/minf/stbl/sbgp",
+      "moov/trak/mdia/minf/stbl/sgpd",
+      "moov/trak/mdia/minf/stbl/stco",
+      "moov/trak/mdia/minf/stbl/stsc",
+      "moov/trak/mdia/minf/stbl/stsd",
+      "moov/trak/mdia/minf/stbl/stss",
+      "moov/trak/mdia/minf/stbl/stsz",
+      "moov/trak/mdia/minf/stbl/stts",
+      "moov/trak/mdia/minf/vmhd",
+      "moov/trak/tkhd",
+      "moov/udta",
+      "moov/udta/meta",
+      "moov/udta/meta/hdlr",
+      "moov/udta/meta/ilst",
+      "moov/udta/meta/ilst/©too"
+    ],
+    "handler_names": [
+      "SoundHandler",
+      "VideoHandler"
+    ],
+    "compressor_names": [
+      "Lavc63.1.102 libx264"
+    ],
+    "metadata_keys": [
+      "meta",
+      "©too"
+    ]
+  }
+}
